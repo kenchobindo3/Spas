@@ -1,0 +1,43 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout (parche)
+        uses: actions/checkout@v4
+
+      - name: Clonar winlator-app en el commit probado
+        run: |
+          git clone https://github.com/brunodev85/winlator-app.git winlator-app
+          git -C winlator-app checkout f8a211ce7fd776de9a2642b45d166016876eaa86
+
+      - name: Aplicar parche modo juego único
+        run: git -C winlator-app apply --whitespace=nowarn ../patches/single-game.patch
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Instalar NDK y CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;24.0.8215888" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Compilar APK debug
+        working-directory: winlator-app
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spiderman-sd-launcher-apk
+          path: winlator-app/app/build/outputs/apk/debug/*.apk
