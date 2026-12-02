@@ -19,7 +19,7 @@ jobs:
           git -C winlator-app checkout f8a211ce7fd776de9a2642b45d166016876eaa86
 
       - name: Aplicar parche modo juego único
-        run: git -C winlator-app apply --whitespace=nowarn ../patches/single-game.patch
+        run: git -C winlator-app apply --whitespace=nowarn ../single-game.patch
 
       - uses: actions/setup-java@v4
         with:
