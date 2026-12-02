@@ -44,6 +44,60 @@ index dd126b1..34a1058 100644
          showFragment(new ContainersFragment());
      }
  
+diff --git a/app/src/main/java/com/winlator/XServerDisplayActivity.java b/app/src/main/java/com/winlator/XServerDisplayActivity.java
+index 18acd68..d24b2f9 100644
+--- a/app/src/main/java/com/winlator/XServerDisplayActivity.java
++++ b/app/src/main/java/com/winlator/XServerDisplayActivity.java
+@@ -45,6 +45,7 @@ import com.winlator.contentdialog.VKD3DConfigDialog;
+ import com.winlator.contentdialog.VirGLConfigDialog;
+ import com.winlator.contentdialog.WineD3DConfigDialog;
+ import com.winlator.core.AppUtils;
++import com.winlator.game.GameLog;
+ import com.winlator.core.DefaultVersion;
+ import com.winlator.core.EnvVars;
+ import com.winlator.core.FileUtils;
+@@ -159,6 +160,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
+         ProcessHelper.removeAllDebugCallbacks();
+         boolean enableLogs = preferences.getBoolean("enable_wine_debug", false) || preferences.getInt("box64_logs", 0) >= 1;
+         if (enableLogs) ProcessHelper.addDebugCallback(debugDialog = new DebugDialog(this));
++        if (preferences.getBoolean("game_log", false)) ProcessHelper.addDebugCallback((line) -> GameLog.write(line));
+         Menu menu = navigationView.getMenu();
+         menu.findItem(R.id.menu_item_logs).setVisible(enableLogs);
+         navigationView.setNavigationItemSelectedListener(this);
+@@ -244,6 +246,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
+ 
+             @Override
+             public void onMapWindow(Window window) {
++                if (preferences.getBoolean("game_log", false)) GameLog.write("[X11 MAP] class=" + window.getClassName() + " name=" + window.getName() + " size=" + window.getWidth() + "x" + window.getHeight());
++
+                 if (!flags[0] && window.isRenderable() && !window.getClassName().isEmpty()) {
+                     updateCursorVisibility();
+                     preloaderDialog.closeOnUiThread();
+@@ -499,8 +503,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
+         envVars.put("WINEPREFIX", rootPath+RootFS.WINEPREFIX);
+         envVars.put("WINE_DO_NOT_CREATE_DXGI_DEVICE_MANAGER", "1");
+ 
+-        boolean enableWineDebug = preferences.getBoolean("enable_wine_debug", false);
++        boolean gameLog = preferences.getBoolean("game_log", false);
++        boolean enableWineDebug = preferences.getBoolean("enable_wine_debug", false) || gameLog;
+         String wineDebugChannels = preferences.getString("wine_debug_channels", SettingsFragment.DEFAULT_WINE_DEBUG_CHANNELS);
++        if (gameLog) wineDebugChannels += ",loaddll";
+         envVars.put("WINEDEBUG", enableWineDebug && !wineDebugChannels.isEmpty() ? "+"+wineDebugChannels.replace(",", ",+") : "-all");
+ 
+         FileUtils.clear(rootFS.getTmpDir());
+diff --git a/app/src/main/java/com/winlator/contentdialog/DXVKConfigDialog.java b/app/src/main/java/com/winlator/contentdialog/DXVKConfigDialog.java
+index 5ce355a..0f64b74 100644
+--- a/app/src/main/java/com/winlator/contentdialog/DXVKConfigDialog.java
++++ b/app/src/main/java/com/winlator/contentdialog/DXVKConfigDialog.java
+@@ -73,7 +73,7 @@ public class DXVKConfigDialog extends ContentDialog {
+     public static void setEnvVars(Context context, KeyValueSet config, EnvVars envVars) {
+         if (config.get("version").contains("async")) envVars.put("DXVK_ASYNC", "1");
+         envVars.put("DXVK_STATE_CACHE_PATH", RootFS.getDosUserCachePath());
+-        envVars.put("DXVK_LOG_LEVEL", "none");
++        envVars.put("DXVK_LOG_LEVEL", androidx.preference.PreferenceManager.getDefaultSharedPreferences(context).getBoolean("game_log", false) ? "info" : "none");
+ 
+         File rootDir = RootFS.find(context).getRootDir();
+         File dxvkConfigFile = new File(rootDir, RootFS.USER_CONFIG_PATH+"/dxvk.conf");
 diff --git a/app/src/main/java/com/winlator/game/GameConfig.java b/app/src/main/java/com/winlator/game/GameConfig.java
 new file mode 100644
 index 0000000..37288bf
@@ -119,10 +173,10 @@ index 0000000..37288bf
 +}
 diff --git a/app/src/main/java/com/winlator/game/GameHomeFragment.java b/app/src/main/java/com/winlator/game/GameHomeFragment.java
 new file mode 100644
-index 0000000..309c12f
+index 0000000..5dfc063
 --- /dev/null
 +++ b/app/src/main/java/com/winlator/game/GameHomeFragment.java
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,303 @@
 +package com.winlator.game;
 +
 +import android.app.Activity;
@@ -161,7 +215,7 @@ index 0000000..309c12f
 +    private static final String[] BOX64_LABELS = {"Estabilidad (más lento)", "Intermedio (recomendado)", "Rendimiento (más rápido)"};
 +
 +    private GameConfig config;
-+    private Button bFolder, bExe, bDxvk, bSaves, bResolution, bBox64, bPlay;
++    private Button bFolder, bExe, bDxvk, bSaves, bResolution, bBox64, bPlay, bLog;
 +    private TextView tStatus;
 +
 +    @Nullable
@@ -191,6 +245,7 @@ index 0000000..309c12f
 +        bResolution = addButton(layout, v -> chooseResolution());
 +        bBox64 = addButton(layout, v -> chooseBox64());
 +        bSaves = addButton(layout, v -> chooseSaves());
++        bLog = addButton(layout, v -> toggleLog());
 +        bPlay = addButton(layout, v -> play());
 +        bPlay.setTextSize(20);
 +
@@ -243,6 +298,7 @@ index 0000000..309c12f
 +        int presetIndex = indexOf(BOX64_IDS, config.getBox64Preset());
 +        bBox64.setText("Box64: " + BOX64_LABELS[Math.max(presetIndex, 0)]);
 +        bSaves.setText("Partidas: " + (GameConfig.SAVES_ROOT.equals(config.getSavesMode()) ? "raíz del almacenamiento" : "carpeta del juego"));
++        bLog.setText("Guardar log de diagnóstico: " + (isLogEnabled() ? "SÍ (" + GameLog.FILE_NAME + " en la raíz)" : "no"));
 +        bPlay.setText("JUGAR");
 +
 +        String status;
@@ -380,6 +436,15 @@ index 0000000..309c12f
 +            .show();
 +    }
 +
++    private boolean isLogEnabled() {
++        return PreferenceManager.getDefaultSharedPreferences(requireContext()).getBoolean("game_log", false);
++    }
++
++    private void toggleLog() {
++        PreferenceManager.getDefaultSharedPreferences(requireContext()).edit().putBoolean("game_log", !isLogEnabled()).apply();
++        refresh();
++    }
++
 +    private void openAdvanced() {
 +        PreferenceManager.getDefaultSharedPreferences(requireContext()).edit().putBoolean("advanced_mode", true).apply();
 +        AppUtils.restartActivity(requireActivity());
@@ -415,12 +480,65 @@ index 0000000..309c12f
 +        });
 +    }
 +}
+diff --git a/app/src/main/java/com/winlator/game/GameLog.java b/app/src/main/java/com/winlator/game/GameLog.java
+new file mode 100644
+index 0000000..1dd00d3
+--- /dev/null
++++ b/app/src/main/java/com/winlator/game/GameLog.java
+@@ -0,0 +1,47 @@
++package com.winlator.game;
++
++import android.os.Build;
++import android.os.Environment;
++
++import java.io.File;
++import java.io.FileWriter;
++import java.io.PrintWriter;
++
++/** Diagnostic log written to the storage root so the user can attach it. Off unless "game_log" is set. */
++public abstract class GameLog {
++    public static final String FILE_NAME = "SpiderManSD_log.txt";
++    private static final long MAX_BYTES = 30L * 1024 * 1024;
++    private static PrintWriter writer;
++    private static long written;
++
++    public static File getFile() {
++        return new File(Environment.getExternalStorageDirectory(), FILE_NAME);
++    }
++
++    public static synchronized void start(String header) {
++        stop();
++        try {
++            writer = new PrintWriter(new FileWriter(getFile(), false), true);
++            written = 0;
++            write("Device: " + Build.MANUFACTURER + " " + Build.MODEL + " | SoC: " + Build.HARDWARE + " | Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")");
++            write(header);
++        }
++        catch (Exception e) {
++            writer = null;
++        }
++    }
++
++    public static synchronized void write(String line) {
++        if (writer == null || line == null) return;
++        if (written > MAX_BYTES) return;
++        written += line.length() + 1;
++        writer.println(line);
++    }
++
++    public static synchronized void stop() {
++        if (writer != null) {
++            writer.close();
++            writer = null;
++        }
++    }
++}
 diff --git a/app/src/main/java/com/winlator/game/GameSetup.java b/app/src/main/java/com/winlator/game/GameSetup.java
 new file mode 100644
-index 0000000..a979829
+index 0000000..beddef3
 --- /dev/null
 +++ b/app/src/main/java/com/winlator/game/GameSetup.java
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,199 @@
 +package com.winlator.game;
 +
 +import android.app.Activity;
@@ -428,6 +546,8 @@ index 0000000..a979829
 +import android.content.Intent;
 +import android.net.Uri;
 +import android.provider.DocumentsContract;
++
++import androidx.preference.PreferenceManager;
 +
 +import com.winlator.XServerDisplayActivity;
 +import com.winlator.container.Container;
@@ -606,9 +726,28 @@ index 0000000..a979829
 +    }
 +
 +    public static void launch(Activity activity, Container container, GameConfig config) {
++        if (PreferenceManager.getDefaultSharedPreferences(activity).getBoolean("game_log", false)) {
++            GameLog.start("exe=" + config.getExeFile().getPath() + " | dxvk=" + (config.getDxvkVersion().isEmpty() ? "auto:" + getAutoDxvkVersion() : config.getDxvkVersion())
++                + " | res=" + config.getResolution() + " | box64=" + config.getBox64Preset() + " | drives=" + container.getDrives()
++                + " | exeExists=" + config.getExeFile().isFile());
++        }
++
 +        Intent intent = new Intent(activity, XServerDisplayActivity.class);
 +        intent.putExtra("container_id", container.id);
 +        intent.putExtra("exec_path", config.getExeFile().getPath());
 +        activity.startActivity(intent);
 +    }
 +}
+diff --git a/app/src/main/java/com/winlator/xenvironment/components/GuestProgramLauncherComponent.java b/app/src/main/java/com/winlator/xenvironment/components/GuestProgramLauncherComponent.java
+index 47f83b7..9644a39 100644
+--- a/app/src/main/java/com/winlator/xenvironment/components/GuestProgramLauncherComponent.java
++++ b/app/src/main/java/com/winlator/xenvironment/components/GuestProgramLauncherComponent.java
+@@ -137,7 +137,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
+         Context context = environment.getContext();
+         RootFS rootFS = environment.getRootFS();
+         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(context);
+-        int box64Logs = preferences.getInt("box64_logs", 0);
++        int box64Logs = Math.max(preferences.getInt("box64_logs", 0), preferences.getBoolean("game_log", false) ? 1 : 0);
+         boolean saveToFile = preferences.getBoolean("save_logs_to_file", false);
+ 
+         envVars.put("BOX64_NOBANNER", box64Logs >= 1 ? "0" : "1");
