@@ -1,0 +1,614 @@
+diff --git a/app/src/main/java/com/winlator/MainActivity.java b/app/src/main/java/com/winlator/MainActivity.java
+index dd126b1..34a1058 100644
+--- a/app/src/main/java/com/winlator/MainActivity.java
++++ b/app/src/main/java/com/winlator/MainActivity.java
+@@ -28,6 +28,7 @@ import com.google.android.material.navigation.NavigationView;
+ import com.winlator.contentdialog.AboutDialog;
+ import com.winlator.core.AppUtils;
+ import com.winlator.core.Callback;
++import com.winlator.game.GameHomeFragment;
+ import com.winlator.core.LocaleHelper;
+ import com.winlator.core.PreloaderDialog;
+ import com.winlator.xenvironment.RootFSInstaller;
+@@ -71,6 +72,13 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
+             onNavigationItemSelected(navigationView.getMenu().findItem(R.id.menu_item_input_controls));
+             navigationView.setCheckedItem(R.id.menu_item_input_controls);
+         }
++        else if (!preferences.getBoolean("advanced_mode", false)) {
++            // Single-game mode: only the game home screen, no drawer, no action bar.
++            actionBar.hide();
++            drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
++            showFragment(new GameHomeFragment());
++            if (!requestAppPermissions()) RootFSInstaller.installIfNeeded(this);
++        }
+         else {
+             boolean showShortcutsFirst = preferences.getBoolean("show_shortcuts_first", false);
+             int selectedMenuItemId = intent.getIntExtra("selected_menu_item_id", 0);
+@@ -133,10 +141,18 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
+                 if (fileManagerFragment.onBackPressed()) return;
+             }
+             else if (currentFragment instanceof ContainersFragment) {
+-                finish();
++                // In advanced mode, going back from the container list returns to single-game mode.
++                preferences.edit().putBoolean("advanced_mode", false).apply();
++                AppUtils.restartActivity(this);
++                return;
+             }
+         }
+ 
++        if (currentFragment instanceof GameHomeFragment) {
++            finish();
++            return;
++        }
++
+         showFragment(new ContainersFragment());
+     }
+ 
+diff --git a/app/src/main/java/com/winlator/game/GameConfig.java b/app/src/main/java/com/winlator/game/GameConfig.java
+new file mode 100644
+index 0000000..37288bf
+--- /dev/null
++++ b/app/src/main/java/com/winlator/game/GameConfig.java
+@@ -0,0 +1,67 @@
++package com.winlator.game;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Environment;
++
++import java.io.File;
++
++/**
++ * Persistent settings of the single-game mode. Nothing here stores game files,
++ * only paths chosen by the user.
++ */
++public class GameConfig {
++    public static final String SAVES_GAME_FOLDER = "game";
++    public static final String SAVES_ROOT = "root";
++    public static final String DEFAULT_RESOLUTION = "1280x720";
++    public static final String DEFAULT_BOX64_PRESET = "INTERMEDIATE";
++    /** Relative path (inside the Wine "Documents" dir) where the game is believed to keep its saves. Unverified. */
++    public static final String SAVE_REL_PARENT = "Activision/Spider-Man (TM) SD";
++    public static final String SAVE_DIR_NAME = "Save";
++
++    private final SharedPreferences prefs;
++
++    public GameConfig(Context context) {
++        prefs = context.getSharedPreferences("game_config", Context.MODE_PRIVATE);
++    }
++
++    public String getGamePath() { return prefs.getString("game_path", ""); }
++    public void setGamePath(String path) { prefs.edit().putString("game_path", path).apply(); }
++
++    /** Executable path relative to the game folder, e.g. "Game.exe". */
++    public String getExe() { return prefs.getString("exe", "Game.exe"); }
++    public void setExe(String exe) { prefs.edit().putString("exe", exe).apply(); }
++
++    /** Empty means automatic (picked from the Vulkan API level of the device). */
++    public String getDxvkVersion() { return prefs.getString("dxvk_version", ""); }
++    public void setDxvkVersion(String version) { prefs.edit().putString("dxvk_version", version).apply(); }
++
++    public String getSavesMode() { return prefs.getString("saves_mode", SAVES_GAME_FOLDER); }
++    public void setSavesMode(String mode) { prefs.edit().putString("saves_mode", mode).apply(); }
++
++    public String getResolution() { return prefs.getString("resolution", DEFAULT_RESOLUTION); }
++    public void setResolution(String resolution) { prefs.edit().putString("resolution", resolution).apply(); }
++
++    public String getBox64Preset() { return prefs.getString("box64_preset", DEFAULT_BOX64_PRESET); }
++    public void setBox64Preset(String preset) { prefs.edit().putString("box64_preset", preset).apply(); }
++
++    public int getContainerId() { return prefs.getInt("container_id", 0); }
++    public void setContainerId(int id) { prefs.edit().putInt("container_id", id).apply(); }
++
++    public File getExeFile() {
++        return new File(getGamePath(), getExe());
++    }
++
++    public boolean isReady() {
++        String path = getGamePath();
++        return !path.isEmpty() && new File(path).isDirectory() && getExeFile().isFile();
++    }
++
++    /** Folder that will hold the saves, outside the Wine prefix so they survive a reset. */
++    public File getSavesRoot() {
++        if (SAVES_ROOT.equals(getSavesMode())) {
++            return new File(Environment.getExternalStorageDirectory(), "SpiderManSD_Saves");
++        }
++        return new File(getGamePath(), "Saves");
++    }
++}
+diff --git a/app/src/main/java/com/winlator/game/GameHomeFragment.java b/app/src/main/java/com/winlator/game/GameHomeFragment.java
+new file mode 100644
+index 0000000..309c12f
+--- /dev/null
++++ b/app/src/main/java/com/winlator/game/GameHomeFragment.java
+@@ -0,0 +1,292 @@
++package com.winlator.game;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.app.ProgressDialog;
++import android.content.Context;
++import android.content.Intent;
++import android.net.Uri;
++import android.os.Bundle;
++import android.view.Gravity;
++import android.view.LayoutInflater;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.Button;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.fragment.app.Fragment;
++import androidx.preference.PreferenceManager;
++
++import com.winlator.core.AppUtils;
++import com.winlator.xenvironment.RootFS;
++
++import java.io.File;
++import java.util.ArrayList;
++
++/** Home screen of the single-game mode. Built in code so it needs no extra resources. */
++public class GameHomeFragment extends Fragment {
++    private static final int REQUEST_PICK_FOLDER = 7101;
++    private static final String[] RESOLUTIONS = {"960x540", "1280x720", "1600x900", "1920x1080"};
++    private static final String[] BOX64_IDS = {"STABILITY", "INTERMEDIATE", "PERFORMANCE"};
++    private static final String[] BOX64_LABELS = {"Estabilidad (más lento)", "Intermedio (recomendado)", "Rendimiento (más rápido)"};
++
++    private GameConfig config;
++    private Button bFolder, bExe, bDxvk, bSaves, bResolution, bBox64, bPlay;
++    private TextView tStatus;
++
++    @Nullable
++    @Override
++    public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
++        Context context = requireContext();
++        config = new GameConfig(context);
++
++        int pad = (int)(16 * context.getResources().getDisplayMetrics().density);
++        LinearLayout layout = new LinearLayout(context);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        layout.setPadding(pad, pad, pad, pad);
++
++        TextView title = new TextView(context);
++        title.setText("Spider-Man: Shattered Dimensions");
++        title.setTextSize(22);
++        title.setGravity(Gravity.CENTER_HORIZONTAL);
++        layout.addView(title);
++
++        tStatus = new TextView(context);
++        tStatus.setPadding(0, pad / 2, 0, pad / 2);
++        layout.addView(tStatus);
++
++        bFolder = addButton(layout, v -> pickFolder());
++        bExe = addButton(layout, v -> chooseExe());
++        bDxvk = addButton(layout, v -> chooseDxvk());
++        bResolution = addButton(layout, v -> chooseResolution());
++        bBox64 = addButton(layout, v -> chooseBox64());
++        bSaves = addButton(layout, v -> chooseSaves());
++        bPlay = addButton(layout, v -> play());
++        bPlay.setTextSize(20);
++
++        Button bReset = addButton(layout, v -> confirmReset());
++        bReset.setText("Restablecer entorno Wine");
++        Button bAdvanced = addButton(layout, v -> openAdvanced());
++        bAdvanced.setText("Modo avanzado (contenedores y controles táctiles)");
++
++        ScrollView scrollView = new ScrollView(context);
++        scrollView.addView(layout);
++        refresh();
++
++        // The base system installs in the background; poll so the status updates when it finishes.
++        scrollView.postDelayed(new Runnable() {
++            @Override
++            public void run() {
++                if (!isAdded()) return;
++                refresh();
++                scrollView.postDelayed(this, 2000);
++            }
++        }, 2000);
++        return scrollView;
++    }
++
++    private Button addButton(LinearLayout parent, View.OnClickListener listener) {
++        Button button = new Button(requireContext());
++        button.setAllCaps(false);
++        button.setOnClickListener(listener);
++        parent.addView(button, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++        return button;
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        if (config != null) refresh();
++    }
++
++    private boolean isSystemReady() {
++        return RootFS.find(requireContext()).isValid();
++    }
++
++    private void refresh() {
++        String path = config.getGamePath();
++        bFolder.setText("Carpeta del juego: " + (path.isEmpty() ? "(sin elegir)" : path));
++        bExe.setText("Ejecutable: " + config.getExe());
++        String dxvk = config.getDxvkVersion();
++        bDxvk.setText("DXVK (d3d9): " + (dxvk.isEmpty() ? "automático (" + GameSetup.getAutoDxvkVersion() + ")" : dxvk));
++        bResolution.setText("Resolución interna: " + config.getResolution());
++        int presetIndex = indexOf(BOX64_IDS, config.getBox64Preset());
++        bBox64.setText("Box64: " + BOX64_LABELS[Math.max(presetIndex, 0)]);
++        bSaves.setText("Partidas: " + (GameConfig.SAVES_ROOT.equals(config.getSavesMode()) ? "raíz del almacenamiento" : "carpeta del juego"));
++        bPlay.setText("JUGAR");
++
++        String status;
++        if (!isSystemReady()) status = "Instalando sistema base… espera a que termine.";
++        else if (path.isEmpty()) status = "Elige la carpeta donde copiaste los archivos del juego.";
++        else if (!config.isReady()) status = "No se encuentra " + config.getExe() + " en esa carpeta.";
++        else status = "Listo para jugar.";
++        tStatus.setText(status);
++    }
++
++    private static int indexOf(String[] array, String value) {
++        for (int i = 0; i < array.length; i++) if (array[i].equals(value)) return i;
++        return -1;
++    }
++
++    private void toast(String text) {
++        Toast.makeText(requireContext(), text, Toast.LENGTH_LONG).show();
++    }
++
++    private void pickFolder() {
++        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
++        startActivityForResult(intent, REQUEST_PICK_FOLDER);
++    }
++
++    @Override
++    public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
++        super.onActivityResult(requestCode, resultCode, data);
++        if (requestCode != REQUEST_PICK_FOLDER || resultCode != Activity.RESULT_OK || data == null || data.getData() == null) return;
++
++        String path = GameSetup.treeUriToPath(data.getData());
++        if (path == null || !new File(path).isDirectory()) {
++            toast("No pude convertir esa carpeta a una ruta. Elige una carpeta del almacenamiento interno o de la tarjeta SD.");
++            return;
++        }
++
++        config.setGamePath(path);
++        String exe = GameSetup.findDefaultExe(new File(path));
++        if (exe != null) {
++            config.setExe(exe);
++            refresh();
++        }
++        else {
++            refresh();
++            toast("No hay Game.exe en esa carpeta; elige el ejecutable.");
++            chooseExe();
++        }
++    }
++
++    private void chooseExe() {
++        if (config.getGamePath().isEmpty()) {
++            toast("Primero elige la carpeta del juego.");
++            return;
++        }
++        final ArrayList<String> exes = GameSetup.listExecutables(new File(config.getGamePath()));
++        if (exes.isEmpty()) {
++            toast("No hay archivos .exe en esa carpeta.");
++            return;
++        }
++        int selected = exes.indexOf(config.getExe());
++        new AlertDialog.Builder(requireContext())
++            .setTitle("Ejecutable")
++            .setSingleChoiceItems(exes.toArray(new String[0]), selected, (dialog, which) -> {
++                config.setExe(exes.get(which));
++                dialog.dismiss();
++                refresh();
++            })
++            .show();
++    }
++
++    private void chooseDxvk() {
++        final ArrayList<String> versions = GameSetup.getDxvkVersions(requireContext());
++        final ArrayList<String> labels = new ArrayList<>();
++        final ArrayList<String> values = new ArrayList<>();
++        labels.add("Automático (" + GameSetup.getAutoDxvkVersion() + ")");
++        values.add("");
++        for (String version : versions) {
++            labels.add("DXVK " + version + (version.startsWith("1.") ? " (compatible con Mali)" : ""));
++            values.add(version);
++        }
++        int selected = Math.max(values.indexOf(config.getDxvkVersion()), 0);
++        new AlertDialog.Builder(requireContext())
++            .setTitle("Versión de DXVK")
++            .setSingleChoiceItems(labels.toArray(new String[0]), selected, (dialog, which) -> {
++                config.setDxvkVersion(values.get(which));
++                dialog.dismiss();
++                refresh();
++            })
++            .show();
++    }
++
++    private void chooseResolution() {
++        int selected = Math.max(indexOf(RESOLUTIONS, config.getResolution()), 0);
++        new AlertDialog.Builder(requireContext())
++            .setTitle("Resolución interna")
++            .setSingleChoiceItems(RESOLUTIONS, selected, (dialog, which) -> {
++                config.setResolution(RESOLUTIONS[which]);
++                dialog.dismiss();
++                refresh();
++            })
++            .show();
++    }
++
++    private void chooseBox64() {
++        int selected = Math.max(indexOf(BOX64_IDS, config.getBox64Preset()), 0);
++        new AlertDialog.Builder(requireContext())
++            .setTitle("Perfil de Box64")
++            .setSingleChoiceItems(BOX64_LABELS, selected, (dialog, which) -> {
++                config.setBox64Preset(BOX64_IDS[which]);
++                dialog.dismiss();
++                refresh();
++            })
++            .show();
++    }
++
++    private void chooseSaves() {
++        final String[] values = {GameConfig.SAVES_GAME_FOLDER, GameConfig.SAVES_ROOT};
++        final String[] labels = {"Carpeta del juego (…/Saves)", "Raíz del almacenamiento (…/SpiderManSD_Saves)"};
++        int selected = Math.max(indexOf(values, config.getSavesMode()), 0);
++        new AlertDialog.Builder(requireContext())
++            .setTitle("Ubicación de las partidas")
++            .setSingleChoiceItems(labels, selected, (dialog, which) -> {
++                config.setSavesMode(values[which]);
++                dialog.dismiss();
++                refresh();
++            })
++            .show();
++    }
++
++    private void confirmReset() {
++        new AlertDialog.Builder(requireContext())
++            .setTitle("Restablecer entorno Wine")
++            .setMessage("Se borrará el prefijo de Wine y se creará de nuevo al jugar. Tus partidas no se borran si están fuera del prefijo (carpeta del juego o raíz).")
++            .setPositiveButton("Restablecer", (d, w) -> GameSetup.resetContainer(requireActivity(), config, () -> toast("Entorno restablecido.")))
++            .setNegativeButton("Cancelar", null)
++            .show();
++    }
++
++    private void openAdvanced() {
++        PreferenceManager.getDefaultSharedPreferences(requireContext()).edit().putBoolean("advanced_mode", true).apply();
++        AppUtils.restartActivity(requireActivity());
++    }
++
++    private void play() {
++        if (!isSystemReady()) {
++            toast("El sistema base aún se está instalando.");
++            return;
++        }
++        if (!config.isReady()) {
++            refresh();
++            toast("Elige la carpeta del juego y el ejecutable.");
++            return;
++        }
++
++        final Activity activity = requireActivity();
++        final ProgressDialog progress = new ProgressDialog(activity);
++        progress.setMessage("Preparando el entorno…");
++        progress.setCancelable(false);
++        progress.show();
++
++        GameSetup.prepareContainer(activity, config, (container) -> {
++            progress.dismiss();
++            if (container == null) {
++                toast("No se pudo crear el entorno de Wine.");
++                return;
++            }
++            if (!GameSetup.linkSaves(container, config)) {
++                toast("No pude enlazar la carpeta de partidas; el juego usará la del prefijo.");
++            }
++            GameSetup.launch(activity, container, config);
++        });
++    }
++}
+diff --git a/app/src/main/java/com/winlator/game/GameSetup.java b/app/src/main/java/com/winlator/game/GameSetup.java
+new file mode 100644
+index 0000000..a979829
+--- /dev/null
++++ b/app/src/main/java/com/winlator/game/GameSetup.java
+@@ -0,0 +1,191 @@
++package com.winlator.game;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.Intent;
++import android.net.Uri;
++import android.provider.DocumentsContract;
++
++import com.winlator.XServerDisplayActivity;
++import com.winlator.container.Container;
++import com.winlator.container.ContainerManager;
++import com.winlator.container.DXWrappers;
++import com.winlator.container.GraphicsDrivers;
++import com.winlator.core.Callback;
++import com.winlator.core.DefaultVersion;
++import com.winlator.core.FileUtils;
++import com.winlator.core.GeneralComponents;
++
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.File;
++import java.util.ArrayList;
++import java.util.Locale;
++
++public abstract class GameSetup {
++    private static final String CONTAINER_NAME = "Spider-Man SD";
++
++    /** Built-in plus user-installed DXVK versions. */
++    public static ArrayList<String> getDxvkVersions(Context context) {
++        ArrayList<String> versions = GeneralComponents.getBuiltinComponentNames(GeneralComponents.Type.DXVK);
++        for (String name : GeneralComponents.getInstalledComponentNames(GeneralComponents.Type.DXVK, context)) {
++            if (!versions.contains(name)) versions.add(name);
++        }
++        return versions;
++    }
++
++    /** Version that "automatic" resolves to on this device. */
++    public static String getAutoDxvkVersion() {
++        return DefaultVersion.DXVK(GraphicsDrivers.VORTEK);
++    }
++
++    /** Converts a SAF tree URI (primary or SD/USB volume) to a real path. Returns null if not possible. */
++    public static String treeUriToPath(Uri treeUri) {
++        try {
++            String docId = DocumentsContract.getTreeDocumentId(treeUri);
++            int colon = docId.indexOf(':');
++            if (colon < 0) return null;
++            String volume = docId.substring(0, colon);
++            String rel = docId.substring(colon + 1);
++            String base = volume.equalsIgnoreCase("primary") ? "/storage/emulated/0" : "/storage/" + volume;
++            File file = rel.isEmpty() ? new File(base) : new File(base, rel);
++            return file.getPath();
++        }
++        catch (Exception e) {
++            return null;
++        }
++    }
++
++    /** Finds Game.exe (case-insensitive) in the top folder, or null. */
++    public static String findDefaultExe(File gameDir) {
++        File[] files = gameDir.listFiles();
++        if (files == null) return null;
++        for (File file : files) {
++            if (file.isFile() && file.getName().equalsIgnoreCase("Game.exe")) return file.getName();
++        }
++        return null;
++    }
++
++    /** Lists .exe files up to 2 levels deep, as paths relative to gameDir. */
++    public static ArrayList<String> listExecutables(File gameDir) {
++        ArrayList<String> result = new ArrayList<>();
++        collectExes(gameDir, "", 0, result);
++        return result;
++    }
++
++    private static void collectExes(File dir, String prefix, int depth, ArrayList<String> out) {
++        File[] files = dir.listFiles();
++        if (files == null) return;
++        for (File file : files) {
++            if (file.isDirectory()) {
++                if (depth < 1) collectExes(file, prefix + file.getName() + "/", depth + 1, out);
++            }
++            else if (file.getName().toLowerCase(Locale.ENGLISH).endsWith(".exe")) out.add(prefix + file.getName());
++        }
++    }
++
++    private static String buildDrives(GameConfig config) {
++        // The game folder goes first so that unixToDOSPath() prefers D: for its files.
++        return "D:" + config.getGamePath() + "E:/storage/emulated/0";
++    }
++
++    private static String buildWinComponents() {
++        return Container.DEFAULT_WINCOMPONENTS.replace("vcrun2005=0", "vcrun2005=1");
++    }
++
++    private static String buildDxwrapperConfig(GameConfig config) {
++        String version = config.getDxvkVersion();
++        if (version.isEmpty()) version = getAutoDxvkVersion();
++        return "version=" + version;
++    }
++
++    private static void applyConfig(Container container, GameConfig config) {
++        container.setDXWrapper(DXWrappers.DXVK);
++        container.setDXWrapperConfig(buildDxwrapperConfig(config));
++        container.setDrives(buildDrives(config));
++        container.setScreenSize(config.getResolution());
++        container.setBox64Preset(config.getBox64Preset());
++        container.saveData();
++    }
++
++    /** Creates (first time) or updates the single container, then calls back on the UI thread. */
++    public static void prepareContainer(Activity activity, GameConfig config, Callback<Container> callback) {
++        ContainerManager manager = new ContainerManager(activity);
++        Container container = manager.getContainerById(config.getContainerId());
++        if (container != null) {
++            applyConfig(container, config);
++            callback.call(container);
++            return;
++        }
++
++        try {
++            JSONObject data = new JSONObject();
++            data.put("name", CONTAINER_NAME);
++            data.put("screenSize", config.getResolution());
++            data.put("dxwrapper", DXWrappers.DXVK);
++            data.put("dxwrapperConfig", buildDxwrapperConfig(config));
++            data.put("wincomponents", buildWinComponents());
++            data.put("drives", buildDrives(config));
++            data.put("box64Preset", config.getBox64Preset());
++            manager.createContainerAsync(data, (created) -> {
++                if (created != null) config.setContainerId(created.id);
++                callback.call(created);
++            });
++        }
++        catch (JSONException e) {
++            callback.call(null);
++        }
++    }
++
++    public static void resetContainer(Activity activity, GameConfig config, Runnable done) {
++        ContainerManager manager = new ContainerManager(activity);
++        Container container = manager.getContainerById(config.getContainerId());
++        config.setContainerId(0);
++        if (container != null) manager.removeContainerAsync(container, done);
++        else done.run();
++    }
++
++    private static File findDocumentsDir(Container container) {
++        File users = new File(container.getRootDir(), ".wine/drive_c/users/xuser");
++        String[] candidates = {"Documents", "My Documents"};
++        for (String name : candidates) {
++            File dir = new File(users, name);
++            if (dir.isDirectory()) return dir;
++        }
++        return new File(users, candidates[0]);
++    }
++
++    /**
++     * Redirects the game's save folder to the user-chosen location by replacing it with a symlink.
++     * Existing saves inside the prefix are moved to the target the first time.
++     */
++    public static boolean linkSaves(Container container, GameConfig config) {
++        File parent = new File(findDocumentsDir(container), GameConfig.SAVE_REL_PARENT);
++        if (!parent.isDirectory() && !parent.mkdirs()) return false;
++
++        File link = new File(parent, GameConfig.SAVE_DIR_NAME);
++        File target = new File(config.getSavesRoot(), GameConfig.SAVE_DIR_NAME);
++        if (!target.isDirectory() && !target.mkdirs()) return false;
++
++        if (FileUtils.isSymlink(link)) {
++            String current = FileUtils.readSymlink(link);
++            if (target.getPath().equals(current)) return true;
++            link.delete();
++        }
++        else if (link.exists()) {
++            if (FileUtils.isEmpty(target)) FileUtils.copy(link, target);
++            FileUtils.delete(link);
++        }
++
++        FileUtils.symlink(target.getPath(), link.getPath());
++        return true;
++    }
++
++    public static void launch(Activity activity, Container container, GameConfig config) {
++        Intent intent = new Intent(activity, XServerDisplayActivity.class);
++        intent.putExtra("container_id", container.id);
++        intent.putExtra("exec_path", config.getExeFile().getPath());
++        activity.startActivity(intent);
++    }
++}
