@@ -100,10 +100,10 @@ index 5ce355a..0f64b74 100644
          File dxvkConfigFile = new File(rootDir, RootFS.USER_CONFIG_PATH+"/dxvk.conf");
 diff --git a/app/src/main/java/com/winlator/game/GameConfig.java b/app/src/main/java/com/winlator/game/GameConfig.java
 new file mode 100644
-index 0000000..37288bf
+index 0000000..92bf13e
 --- /dev/null
 +++ b/app/src/main/java/com/winlator/game/GameConfig.java
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,69 @@
 +package com.winlator.game;
 +
 +import android.content.Context;
@@ -117,6 +117,8 @@ index 0000000..37288bf
 + * only paths chosen by the user.
 + */
 +public class GameConfig {
++    /** Sentinel stored in dxvk_version to use WineD3D (OpenGL via Gladio) instead of DXVK/Vulkan. */
++    public static final String RENDERER_WINED3D = "wined3d";
 +    public static final String SAVES_GAME_FOLDER = "game";
 +    public static final String SAVES_ROOT = "root";
 +    public static final String DEFAULT_RESOLUTION = "1280x720";
@@ -173,10 +175,10 @@ index 0000000..37288bf
 +}
 diff --git a/app/src/main/java/com/winlator/game/GameHomeFragment.java b/app/src/main/java/com/winlator/game/GameHomeFragment.java
 new file mode 100644
-index 0000000..5dfc063
+index 0000000..c92d32f
 --- /dev/null
 +++ b/app/src/main/java/com/winlator/game/GameHomeFragment.java
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,306 @@
 +package com.winlator.game;
 +
 +import android.app.Activity;
@@ -256,6 +258,7 @@ index 0000000..5dfc063
 +
 +        ScrollView scrollView = new ScrollView(context);
 +        scrollView.addView(layout);
++        if (isLogEnabled()) GameLog.dumpLogcatAsync();
 +        refresh();
 +
 +        // The base system installs in the background; poll so the status updates when it finishes.
@@ -293,7 +296,7 @@ index 0000000..5dfc063
 +        bFolder.setText("Carpeta del juego: " + (path.isEmpty() ? "(sin elegir)" : path));
 +        bExe.setText("Ejecutable: " + config.getExe());
 +        String dxvk = config.getDxvkVersion();
-+        bDxvk.setText("DXVK (d3d9): " + (dxvk.isEmpty() ? "automático (" + GameSetup.getAutoDxvkVersion() + ")" : dxvk));
++        bDxvk.setText("Renderizador d3d9: " + (dxvk.isEmpty() ? "DXVK automático (" + GameSetup.getAutoDxvkVersion() + ")" : (GameConfig.RENDERER_WINED3D.equals(dxvk) ? "WineD3D (OpenGL)" : "DXVK " + dxvk)));
 +        bResolution.setText("Resolución interna: " + config.getResolution());
 +        int presetIndex = indexOf(BOX64_IDS, config.getBox64Preset());
 +        bBox64.setText("Box64: " + BOX64_LABELS[Math.max(presetIndex, 0)]);
@@ -372,15 +375,17 @@ index 0000000..5dfc063
 +        final ArrayList<String> versions = GameSetup.getDxvkVersions(requireContext());
 +        final ArrayList<String> labels = new ArrayList<>();
 +        final ArrayList<String> values = new ArrayList<>();
-+        labels.add("Automático (" + GameSetup.getAutoDxvkVersion() + ")");
++        labels.add("DXVK automático (" + GameSetup.getAutoDxvkVersion() + ")");
 +        values.add("");
++        labels.add("WineD3D (OpenGL, sin Vulkan)");
++        values.add(GameConfig.RENDERER_WINED3D);
 +        for (String version : versions) {
 +            labels.add("DXVK " + version + (version.startsWith("1.") ? " (compatible con Mali)" : ""));
 +            values.add(version);
 +        }
 +        int selected = Math.max(values.indexOf(config.getDxvkVersion()), 0);
 +        new AlertDialog.Builder(requireContext())
-+            .setTitle("Versión de DXVK")
++            .setTitle("Renderizador de Direct3D 9")
 +            .setSingleChoiceItems(labels.toArray(new String[0]), selected, (dialog, which) -> {
 +                config.setDxvkVersion(values.get(which));
 +                dialog.dismiss();
@@ -482,10 +487,10 @@ index 0000000..5dfc063
 +}
 diff --git a/app/src/main/java/com/winlator/game/GameLog.java b/app/src/main/java/com/winlator/game/GameLog.java
 new file mode 100644
-index 0000000..1dd00d3
+index 0000000..38385aa
 --- /dev/null
 +++ b/app/src/main/java/com/winlator/game/GameLog.java
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,64 @@
 +package com.winlator.game;
 +
 +import android.os.Build;
@@ -526,6 +531,23 @@ index 0000000..1dd00d3
 +        writer.println(line);
 +    }
 +
++    /** Saves the app's own recent logcat (not other apps') to help diagnose native crashes of the previous run. */
++    public static void dumpLogcatAsync() {
++        new Thread(() -> {
++            try {
++                Process process = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "4000", "-v", "threadtime"});
++                File out = new File(Environment.getExternalStorageDirectory(), "SpiderManSD_logcat.txt");
++                try (java.io.InputStream in = process.getInputStream(); java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
++                    byte[] buffer = new byte[8192];
++                    int n;
++                    while ((n = in.read(buffer)) != -1) fos.write(buffer, 0, n);
++                }
++                process.destroy();
++            }
++            catch (Exception e) {}
++        }).start();
++    }
++
 +    public static synchronized void stop() {
 +        if (writer != null) {
 +            writer.close();
@@ -535,10 +557,10 @@ index 0000000..1dd00d3
 +}
 diff --git a/app/src/main/java/com/winlator/game/GameSetup.java b/app/src/main/java/com/winlator/game/GameSetup.java
 new file mode 100644
-index 0000000..beddef3
+index 0000000..a3d67ae
 --- /dev/null
 +++ b/app/src/main/java/com/winlator/game/GameSetup.java
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,203 @@
 +package com.winlator.game;
 +
 +import android.app.Activity;
@@ -638,14 +660,18 @@ index 0000000..beddef3
 +    }
 +
 +    private static String buildDxwrapperConfig(GameConfig config) {
-+        String version = config.getDxvkVersion();
++        String version = useWineD3D(config) ? "" : config.getDxvkVersion();
 +        if (version.isEmpty()) version = getAutoDxvkVersion();
 +        return "version=" + version;
 +    }
 +
++    private static boolean useWineD3D(GameConfig config) {
++        return GameConfig.RENDERER_WINED3D.equals(config.getDxvkVersion());
++    }
++
 +    private static void applyConfig(Container container, GameConfig config) {
-+        container.setDXWrapper(DXWrappers.DXVK);
-+        container.setDXWrapperConfig(buildDxwrapperConfig(config));
++        container.setDXWrapper(useWineD3D(config) ? DXWrappers.WINED3D : DXWrappers.DXVK);
++        container.setDXWrapperConfig(useWineD3D(config) ? "" : buildDxwrapperConfig(config));
 +        container.setDrives(buildDrives(config));
 +        container.setScreenSize(config.getResolution());
 +        container.setBox64Preset(config.getBox64Preset());
@@ -666,8 +692,8 @@ index 0000000..beddef3
 +            JSONObject data = new JSONObject();
 +            data.put("name", CONTAINER_NAME);
 +            data.put("screenSize", config.getResolution());
-+            data.put("dxwrapper", DXWrappers.DXVK);
-+            data.put("dxwrapperConfig", buildDxwrapperConfig(config));
++            data.put("dxwrapper", useWineD3D(config) ? DXWrappers.WINED3D : DXWrappers.DXVK);
++            data.put("dxwrapperConfig", useWineD3D(config) ? "" : buildDxwrapperConfig(config));
 +            data.put("wincomponents", buildWinComponents());
 +            data.put("drives", buildDrives(config));
 +            data.put("box64Preset", config.getBox64Preset());
